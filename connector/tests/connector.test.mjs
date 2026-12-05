@@ -260,3 +260,36 @@ test('网站不可用：网页分一律 0 且写明原因（不走保底映射�
  assert.match(r.items[0].reason,/重新提交/);
  assert.deepEqual(r.limitations,['网站无法访问：主页返回 HTTP 404']);
 });
+
+test('crawlSite：无尾斜杠项目站 301 到带斜杠目录后，相对链接应解析到子目录而非 github.io 根', async () => {
+ const {crawlSite}=await import('../site.mjs');
+ const http=await import('node:http');
+ // 模拟 GitHub Pages 项目站：/repo 无斜杠 → 301 → /repo/；站内页用相对链接 food.html
+ const server=http.createServer((req,res)=>{
+  const p=req.url;
+  if(p==='/'||p==='/start'){res.writeHead(302,{'location':'/repo/'});return res.end();}
+  if(p==='/repo/'){res.writeHead(200,{'content-type':'text/html'});return res.end('<title>首页</title><a href="food.html">饮食</a><a href="scene.html">景点</a><p>wuhan home</p>');}
+  if(p==='/repo/food.html'){res.writeHead(200,{'content-type':'text/html'});return res.end('<title>饮食</title><p>food page</p>');}
+  if(p==='/repo/scene.html'){res.writeHead(200,{'content-type':'text/html'});return res.end('<title>景点</title><p>scene page</p>');}
+  res.writeHead(404);res.end('nope'); // 根域 /food.html 等一律 404
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const base='http://127.0.0.1:'+server.address().port;
+ try{
+  // 关键：入口无尾斜杠 /start，靠 301 落到 /repo/
+  const out=await crawlSite(base+'/start',{maxPages:6,maxAssets:2,timeout:4000,budgetMs:15000});
+  assert.match(out,/站点可用性：可用/);
+  assert.match(out,/饮食/,'应抓到子目录里的相对链接页');
+  assert.match(out,/景点/,'应抓到第二个相对链接页');
+  assert.ok(!/\/food\.html[\s\S]{0,80}HTTP 状态：404/.test(out),'food.html 不应解析到根目录 404');
+  assert.match(out,/主页跳转：/,'快照应记录主页跳转信息');
+ }finally{await new Promise(r=>server.close(r));}
+});
+
+test('toPagesUrl：无尾斜杠的 github.io 项目站入口应预补斜杠', async () => {
+ const {crawlSite}=await import('../site.mjs');
+ // github.io 域名不会真的抓，但快照首行应显示已补斜杠的基准
+ const out=await crawlSite('https://ahaha668.github.io/wuhan-tour',{maxPages:1,maxAssets:0,timeout:4000,budgetMs:8000});
+ assert.match(out,/已补为 https:\/\/ahaha668\.github\.io\/wuhan-tour\//,'应补尾斜杠');
+ assert.match(out,/^# 网站实评快照：https:\/\/ahaha668\.github\.io\/wuhan-tour\//m);
+});

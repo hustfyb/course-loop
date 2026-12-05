@@ -57,7 +57,18 @@ async function get(url, method = 'GET', timeout) {
 function toPagesUrl(u) {
   try {
     const x = new URL(u);
-    if (x.hostname !== 'github.com') return { url: u, note: '' };
+    if (x.hostname !== 'github.com') {
+      // GitHub Pages 项目站常写成 https://<user>.github.io/<repo>（无尾斜杠）。
+      // 补上斜杠，让页面里的相对链接落到项目子目录，而不是 github.io 根目录。
+      if (/^[a-z0-9-]+\.github\.io$/i.test(x.hostname)) {
+        const one = x.pathname.split('/').filter(Boolean);
+        if (one.length === 1 && !x.pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(one[0])) {
+          const fixed = x.origin + '/' + one[0] + '/';
+          return { url: fixed, note: '项目站地址缺少尾部斜杠，已补为 ' + fixed };
+        }
+      }
+      return { url: u, note: '' };
+    }
     const seg = x.pathname.split('/').filter(Boolean);
     if (seg.length < 2) return { url: u, note: '' };
     const owner = seg[0].toLowerCase();
@@ -87,7 +98,7 @@ export async function crawlSite(siteUrl, opts = {}) {
   } catch {
     return `# 网站实评快照：抓取失败\n地址无效：${siteUrl}\n结论：无法访问该地址，网页相关评分只能按报告等其它材料进行，needsReview 应为 true。`;
   }
-  const origin = base.origin;
+  let origin = base.origin;
 
   const home = await (async () => {
     try {
@@ -96,6 +107,16 @@ export async function crawlSite(siteUrl, opts = {}) {
       return { status: 0, ct: '', body: '', finalUrl: base.href, error: String(e?.message || e).slice(0, 120) };
     }
   })();
+
+  // 主页常发生 301（GitHub Pages 项目站 /repo → /repo/）。相对链接必须以跳转后的地址为基准，
+  // 否则 food.html 这类相对路径被解析到 github.io 根目录全部 404，AI 照错误快照扣分。
+  // 用 home.finalUrl 重建基准与 origin；finalUrl 异常时沿用原值。
+  try {
+    base = new URL(home.finalUrl || base.href);
+    origin = base.origin;
+  } catch {
+    // finalUrl 异常时沿用原基准与 origin
+  }
 
   const pages = [{ url: base.href, status: home.status, error: home.error || '', html: home.body }];
   const assets = new Map();
@@ -181,6 +202,7 @@ export async function crawlSite(siteUrl, opts = {}) {
   const lines = [];
   lines.push(`# 网站实评快照：${base.href}`);
   if (conv.note) lines.push('地址说明：' + conv.note);
+  if (home.finalUrl && home.finalUrl !== target) lines.push(`主页跳转：${target} → ${home.finalUrl}（相对链接按跳转后地址解析）`);
   lines.push(`抓取时间：${new Date(t0).toISOString().slice(0, 16).replace('T', ' ')}（同源抓取，最多 ${maxPages} 页 / ${maxAssets} 个资源）`);
   lines.push('站点可用性：' + (siteOk ? '可用' : '不可用（' + siteReason + '）'));
   lines.push(`主页状态：${home.status || '连接失败'}${home.error ? '（' + home.error + '）' : ''}；可访问页面：${okPages.length}/${detail.length}`);
