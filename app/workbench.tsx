@@ -2903,19 +2903,10 @@ export default function Workbench() {
                             '邮箱',
                             '小组',
                             ...exps.map((e: Any) => e.title),
-                            '总评',
                           ];
                           const rows: any[][] = [header];
                           for (const u of units) {
                             const scores = exps.map((e: Any) => best(e, u));
-                            const got = scores.filter(
-                              (v): v is number => v !== null,
-                            );
-                            const avg = got.length
-                              ? Math.round(
-                                  (got.reduce((a, b) => a + b, 0) / got.length) * 10,
-                                ) / 10
-                              : '';
                             rows.push([
                               u.name,
                               u.studentNo,
@@ -2924,14 +2915,13 @@ export default function Workbench() {
                                 ? teams.find((t: Any) => t.id === u.teamId)?.name || ''
                                 : '（未分组）',
                               ...scores.map((v) => (v === null ? '' : v)),
-                              avg,
                             ]);
                           }
                           const buf = await buildXlsx([
                             {
                               name: '成绩',
                               rows,
-                              widths: [12, 18, 26, 18, ...exps.map(() => 22), 9],
+                              widths: [12, 18, 26, 18, ...exps.map(() => 22)],
                             },
                           ]);
                           const a = document.createElement('a');
