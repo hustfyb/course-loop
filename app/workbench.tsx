@@ -90,6 +90,7 @@ import {
 } from '@/components/ui/sheet';
 import { initialCourse } from '@/lib/seed';
 import { statusNames } from '@/lib/domain';
+import { buildXlsx } from '@/lib/xlsx';
 type Any = any;
 const fmt = (n: number) =>
   new Date(n).toLocaleString('zh-CN', {
@@ -2845,42 +2846,107 @@ export default function Workbench() {
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => {
-                          const rows = [
-                            ['小组', '实验', '类型', '版本', '分数', '状态'],
-                            ...(s.submissions || []).map((x: Any) => [
-                              x.teamName || x.members?.[0]?.name || '',
-                              x.experimentId,
-                              x.mode,
-                              x.ordinal,
-                              x.report?.total ?? '',
-                              x.status,
-                            ]),
-                          ];
-                          const csv =
-                            '﻿' +
-                            rows
-                              .map((row) =>
-                                row
-                                  .map(
-                                    (x: Any) =>
-                                      '"' +
-                                      String(x)
-                                        .replace(/^[=+@-]/, "'")
-                                        .replaceAll('"', '""') +
-                                      '"',
-                                  )
-                                  .join(','),
-                              )
-                              .join('\r\n');
-                          const a = document.createElement('a');
-                          const u = URL.createObjectURL(
-                            new Blob([csv], { type: 'text/csv' }),
+                        onClick={async () => {
+                          const exps: Any[] = (draft.experiments || []).filter(
+                            (e: Any) => e.grading !== 'none',
                           );
-                          a.href = u;
-                          a.download = '实验成绩.csv';
+                          const subs: Any[] = s.submissions || [];
+                          const teams: Any[] = s.teams || [];
+                          // 一名学生一行：名单里的学生 + 有提交但不在名单里的学生
+                          const units: Any[] = (s.students || []).map(
+                            (st: Any) => ({
+                              id: st.id,
+                              name: st.name || '',
+                              studentNo: st.studentNo || '',
+                              email: st.email || '',
+                              teamId: st.teamId || '',
+                            }),
+                          );
+                          const seen = new Set(units.map((u: Any) => u.id));
+                          for (const x of subs) {
+                            if (x.studentId && !seen.has(x.studentId)) {
+                              seen.add(x.studentId);
+                              units.push({
+                                id: x.studentId,
+                                name: x.members?.[0]?.name || '',
+                                studentNo: x.members?.[0]?.studentNo || '',
+                                email: x.members?.[0]?.email || '',
+                                teamId: x.teamId || '',
+                              });
+                            }
+                          }
+                          // 每个实验取该学生（个人判分）或其小组（小组/巡检）最高分的那次
+                          const best = (e: Any, u: Any): number | null => {
+                            const individual = e.grading === 'individual';
+                            const owner = individual ? u.id : u.teamId;
+                            if (!owner) return null;
+                            let top: number | null = null;
+                            for (const x of subs) {
+                              if (x.experimentId !== e.id) continue;
+                              if (
+                                individual ? x.studentId !== owner : x.teamId !== owner
+                              )
+                                continue;
+                              const t = x.report?.total;
+                              if (
+                                typeof t === 'number' &&
+                                Number.isFinite(t) &&
+                                (top === null || t > top)
+                              )
+                                top = t;
+                            }
+                            return top;
+                          };
+                          const header = [
+                            '姓名',
+                            '学号',
+                            '邮箱',
+                            '小组',
+                            ...exps.map((e: Any) => e.title),
+                            '总评',
+                          ];
+                          const rows: any[][] = [header];
+                          for (const u of units) {
+                            const scores = exps.map((e: Any) => best(e, u));
+                            const got = scores.filter(
+                              (v): v is number => v !== null,
+                            );
+                            const avg = got.length
+                              ? Math.round(
+                                  (got.reduce((a, b) => a + b, 0) / got.length) * 10,
+                                ) / 10
+                              : '';
+                            rows.push([
+                              u.name,
+                              u.studentNo,
+                              u.email,
+                              u.teamId
+                                ? teams.find((t: Any) => t.id === u.teamId)?.name || ''
+                                : '（未分组）',
+                              ...scores.map((v) => (v === null ? '' : v)),
+                              avg,
+                            ]);
+                          }
+                          const buf = await buildXlsx([
+                            {
+                              name: '成绩',
+                              rows,
+                              widths: [12, 18, 26, 18, ...exps.map(() => 22), 9],
+                            },
+                          ]);
+                          const a = document.createElement('a');
+                          const blobUrl = URL.createObjectURL(
+                            new Blob([buf], {
+                              type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                            }),
+                          );
+                          a.href = blobUrl;
+                          a.download =
+                            '成绩-' +
+                            (cls?.name || '课堂').replace(/[\\/\x00-\x1f]/g, '_') +
+                            '.xlsx';
                           a.click();
-                          URL.revokeObjectURL(u);
+                          URL.revokeObjectURL(blobUrl);
                         }}
                       >
                         <Download size={14} />
