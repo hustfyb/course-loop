@@ -764,21 +764,30 @@ export default function Workbench() {
   const expIndividual = activeExpDetail?.grading === 'individual';
   const expUnits: Any[] = [];
   if (expIndividual) {
+    // 个人判分实验：提交默认归给 studentId 本人；但也会出现团队提交
+    // （studentId 空、只有 teamId），此时按 members[].id 归到每个成员行。
+    const ownerIds = (x: Any): string[] =>
+      x.studentId
+        ? [x.studentId]
+        : (x.members || []).map((m: Any) => m.id).filter(Boolean);
     for (const st of s.students || []) {
       expUnits.push({
         key: 'u' + st.id,
         label:
           st.name + (st.studentNo ? '（' + st.studentNo + '）' : ''),
-        subs: expReportSubs.filter((x: Any) => x.studentId === st.id),
+        subs: expReportSubs.filter((x: Any) => ownerIds(x).includes(st.id)),
       });
     }
     for (const x of expReportSubs) {
-      if (x.studentId && !expUnits.some((u: Any) => u.key === 'u' + x.studentId))
+      for (const uid of ownerIds(x)) {
+        if (expUnits.some((u: Any) => u.key === 'u' + uid)) continue;
+        const m = (x.members || []).find((mm: Any) => mm.id === uid);
         expUnits.push({
-          key: 'u' + x.studentId,
-          label: x.members?.[0]?.name || x.studentId.slice(0, 8),
+          key: 'u' + uid,
+          label: m?.name || uid.slice(0, 8),
           subs: [x],
         });
+      }
     }
   } else {
     for (const t of s.teams || []) {
@@ -2864,18 +2873,25 @@ export default function Workbench() {
                           );
                           const seen = new Set(units.map((u: Any) => u.id));
                           for (const x of subs) {
-                            if (x.studentId && !seen.has(x.studentId)) {
-                              seen.add(x.studentId);
+                            // 个人提交者 + 团队提交里不在名单的成员，都要补一行
+                            const owners: Any[] = x.studentId
+                              ? [{ id: x.studentId, ...(x.members?.[0] || {}) }]
+                              : x.members || [];
+                            for (const m of owners) {
+                              if (!m.id || seen.has(m.id)) continue;
+                              seen.add(m.id);
                               units.push({
-                                id: x.studentId,
-                                name: x.members?.[0]?.name || '',
-                                studentNo: x.members?.[0]?.studentNo || '',
-                                email: x.members?.[0]?.email || '',
+                                id: m.id,
+                                name: m.name || '',
+                                studentNo: m.studentNo || '',
+                                email: m.email || '',
                                 teamId: x.teamId || '',
                               });
                             }
                           }
-                          // 每个实验取该学生（个人判分）或其小组（小组/巡检）最高分的那次
+                          // 每个实验取该学生（个人判分）或其小组（小组/巡检）最高分的那次。
+                          // 个人判分实验里若有团队提交（studentId 空、只有 teamId），
+                          // 按 members[].id 把该提交分数归到每个成员行。
                           const best = (e: Any, u: Any): number | null => {
                             const individual = e.grading === 'individual';
                             const owner = individual ? u.id : u.teamId;
@@ -2883,10 +2899,14 @@ export default function Workbench() {
                             let top: number | null = null;
                             for (const x of subs) {
                               if (x.experimentId !== e.id) continue;
-                              if (
-                                individual ? x.studentId !== owner : x.teamId !== owner
-                              )
-                                continue;
+                              if (individual) {
+                                const mine =
+                                  x.studentId === owner ||
+                                  (x.members || []).some(
+                                    (m: Any) => m.id === owner,
+                                  );
+                                if (!mine) continue;
+                              } else if (x.teamId !== owner) continue;
                               const t = x.report?.total;
                               if (
                                 typeof t === 'number' &&
